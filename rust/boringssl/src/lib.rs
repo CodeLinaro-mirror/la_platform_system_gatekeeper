@@ -55,7 +55,7 @@ pub struct HmacSha256;
 
 impl traits::HmacSha256 for HmacSha256 {
     fn sign(&self, key: &OpaqueOr<HmacKey>, data: &[u8]) -> Result<Vec<u8>, Error> {
-        let OpaqueOr::Explicit(ref key) = key else {
+        let OpaqueOr::Explicit(key) = key else {
             return Err(Error::Internal);
         };
         Ok(bssl_crypto::hmac::HmacSha256::mac(&key.0, data).to_vec())
