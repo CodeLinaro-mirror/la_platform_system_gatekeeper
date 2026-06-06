@@ -43,7 +43,7 @@ impl<T: SerializedChannel + 'static> SharedSecretService<T> {
 }
 
 impl<T: SerializedChannel> ChannelHalService<T> for SharedSecretService<T> {
-    fn channel(&self) -> MutexGuard<T> {
+    fn channel(&self) -> MutexGuard<'_, T> {
         self.channel.lock().unwrap()
     }
 }

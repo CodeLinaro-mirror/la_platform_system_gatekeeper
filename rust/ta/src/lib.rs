@@ -68,6 +68,36 @@ pub struct GatekeeperTa {
     shared_secret_params: Option<wire::SharedSecretParameters>,
 }
 
+const ONE_MINUTE: i64 = 60000;
+const ONE_HOUR: i64 = 60 * ONE_MINUTE;
+const ONE_DAY: i64 = 24 * ONE_HOUR;
+const ONE_YEAR: i64 = 365 * ONE_DAY; // intentionally not considering leap years
+
+/// Array that maps values of the failure counter to the timeout (in milliseconds) that the
+/// Gatekeeper TA enforces after that number of failures.
+const TIMEOUT_TABLE: &[i64] = &[
+    /* 0  */ 0,
+    /* 1  */ 0,
+    /* 2  */ 0,
+    /* 3  */ 0,
+    /* 4  */ 0,
+    /* 5  */ ONE_MINUTE,
+    /* 6  */ 5 * ONE_MINUTE,
+    /* 7  */ 15 * ONE_MINUTE,
+    /* 8  */ 30 * ONE_MINUTE,
+    /* 9  */ 90 * ONE_MINUTE,
+    /* 10 */ 4 * ONE_HOUR,
+    /* 11 */ 12 * ONE_HOUR,
+    /* 12 */ 36 * ONE_HOUR,
+    /* 13 */ 4 * ONE_DAY,
+    /* 14 */ 13 * ONE_DAY,
+    /* 15 */ 41 * ONE_DAY,
+    /* 16 */ 123 * ONE_DAY,
+    /* 17 */ ONE_YEAR,
+    /* 18 */ 3 * ONE_YEAR,
+    /* 19 */ 9 * ONE_YEAR,
+];
+
 impl GatekeeperTa {
     /// Create a new [`GatekeeperTa`] instance.
     pub fn new(imp: traits::Implementation) -> Self {
@@ -155,12 +185,16 @@ impl GatekeeperTa {
         }
     }
 
-    fn delete_all_users(&mut self) -> Result<(), Error> {
+    /// Deletes all enrolled password handles for all uid's.
+    /// Once called, no users must be enrolled on the device.
+    pub fn delete_all_users(&mut self) -> Result<(), Error> {
         info!("delete all users");
         self.imp.failures.clear_all()
     }
 
-    fn delete_user(&mut self, user_id: wire::AndroidUserId) -> Result<(), Error> {
+    /// Deletes the enrolledPasswordHandle associated with the uid.
+    /// Once deleted, the user cannot be verified anymore.
+    pub fn delete_user(&mut self, user_id: wire::AndroidUserId) -> Result<(), Error> {
         info!("delete user {user_id:?}");
         let deleted = self.imp.failures.clear(user_id)?;
         if !deleted {
@@ -171,7 +205,19 @@ impl GatekeeperTa {
         }
     }
 
-    fn enroll(
+    /// Enrolls `new_password`, which may be derived from a user selected pin
+    /// or password, with the private key used only for enrolling authentication
+    /// factor data.
+    ///
+    /// If an already-enrolled password handle is included in `current_handle` (a "trusted
+    /// re-enroll"), then `current_password` must also be included, and must verify() against
+    /// `current_handle`. On success, the response must re-use the same secure user ID as
+    /// in the previous enrollment.
+    ///
+    /// If `current_handle` and `current_password` are empty, then the `new_password`
+    /// should be enrolled (an "untrusted re-enroll"), even if there is an existing enrollment
+    /// for the user. A fresh secure user ID must be returned in the response.
+    pub fn enroll(
         &mut self,
         user_id: AndroidUserId,
         current_handle: &Option<wire::PasswordHandle>,
@@ -212,7 +258,8 @@ impl GatekeeperTa {
         Ok((sid, handle.to_wire()?))
     }
 
-    fn verify(
+    /// Verifies that `password` matches `handle`.
+    pub fn verify(
         &mut self,
         user_id: AndroidUserId,
         challenge: i64,
@@ -472,18 +519,9 @@ impl FailureRecord {
     /// Compute the next timeout for the failure record, in milliseconds, based on
     /// the failure count.
     pub fn compute_retry_timeout(&self) -> Result<i64, Error> {
-        match self.failure_counter {
-            0..=4 => Ok(0),
-            5 => Ok(60000),   // 1 minute
-            6 => Ok(300000),  // 5 minutes
-            7 => Ok(900000),  // 15 minutes
-            8 => Ok(1800000), // 30 minutes
-            9 => Ok(5400000), // 90 minutes
-            10..=19 => {
-                // Exponential increase from 4.05 hours to 9.09 years
-                Ok(3_i64.pow(self.failure_counter - 5) * 60000)
-            }
-            _ => {
+        match TIMEOUT_TABLE.get(self.failure_counter as usize) {
+            Some(timeout) => Ok(*timeout),
+            None => {
                 info!("no more attempts allowed after {} failures", self.failure_counter);
                 Err(Error::RetryTimeout(i32::MAX))
             }
